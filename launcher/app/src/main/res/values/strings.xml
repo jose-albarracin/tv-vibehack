@@ -9,6 +9,12 @@
     <string name="standby">En espera</string>
     <string name="not_connected">Sin dispositivo</string>
     <string name="live_tv">TV en vivo</string>
+    <string name="app_info">Información de la app</string>
+    <string name="move_hint">Flechas para mover · OK para dejarla ahí · Atrás cancela</string>
+    <string name="reset_order">↺ Orden original</string>
+    <string name="reset_order_confirm">¿Seguro? OK otra vez</string>
+    <string name="reset_order_done">Orden original restablecido</string>
+    <string name="reset_order_none">Ya está en el orden original</string>
     <string name="no_inputs">No se encontraron entradas</string>
     <string name="good_morning">Buenos días</string>
     <string name="good_afternoon">Buenas tardes</string>

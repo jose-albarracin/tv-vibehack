@@ -142,6 +142,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     private void reloadAppsNow() {
         handler.removeCallbacks(reloadApps);
+        if (adapter.isMoving()) return;   // se recarga al soltar el mosaico (finishMove)
         appsDirty = false;
         boolean hadFocus = grid.hasFocus();
         adapter.reload();
@@ -342,6 +343,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        if (adapter.isMoving()) finishMove(true);
         handler.removeCallbacks(minuteTick);
         handler.removeCallbacks(reloadApps);
     }
@@ -356,6 +358,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
+        if (adapter != null && adapter.isMoving() && handleMoveKey(event)) return true;
         // Boton de engranaje del control: en esta TCL manda KEYCODE_NOTIFICATION (83); otros mandos, KEYCODE_SETTINGS.
         if (code == KeyEvent.KEYCODE_NOTIFICATION || code == KeyEvent.KEYCODE_SETTINGS) {
             if (android.util.Log.isLoggable("QuickMenuService", android.util.Log.DEBUG))
@@ -945,6 +948,76 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     /** Dropdown menu under the Inputs pill: HDMI ports (with connection state), AV and Live TV. */
+    // ---- mover apps con el control ------------------------------------------------------------------
+
+    @Override
+    public void onTileLongPressed(int position, View card) {
+        View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
+        LinearLayout rows = panel.findViewById(R.id.rows);
+        final PopupWindow popup = new PopupWindow(panel, (int) (260 * density), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));   // Atras lo cierra
+        popup.setOutsideTouchable(true);
+        popup.setAnimationStyle(0);
+        popup.setElevation(0f);
+        String name = adapter.labelAt(position);
+        addInputRow(rows, popup, R.drawable.ic_move, "Mover " + name, -1, () -> startMove(position));
+        if (!adapter.isInputsAt(position)) {
+            addInputRow(rows, popup, R.drawable.ic_info, getString(R.string.app_info), -1, () -> adapter.openAppInfo(position));
+        }
+        panel.setAlpha(0f);
+        popup.showAtLocation(root, Gravity.CENTER, 0, 0);
+        panel.animate().alpha(1f).setDuration(180).start();
+        rows.getChildAt(0).requestFocus();
+    }
+
+    private void startMove(int position) {
+        adapter.startMove(position);
+        grid.post(() -> focusTile(position));
+        Toast.makeText(this, R.string.move_hint, Toast.LENGTH_LONG).show();
+    }
+
+    private void finishMove(boolean keep) {
+        ComponentName moved = adapter.componentAt(adapter.movingPosition());
+        adapter.endMove(keep);
+        if (appsDirty) reloadAppsNow();
+        int pos = moved != null ? adapter.positionOf(moved) : -1;
+        if (pos >= 0) {
+            lastFocused = pos;
+            grid.post(() -> focusTile(pos));
+        }
+    }
+
+    /** Con un mosaico en modo mover: flechas lo cambian de sitio, OK lo deja, Atras cancela. */
+    private boolean handleMoveKey(KeyEvent event) {
+        int code = event.getKeyCode();
+        int pos = adapter.movingPosition();
+        int count = adapter.getItemCount();
+        int target;
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_LEFT: target = pos - 1; break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: target = pos + 1; break;
+            case KeyEvent.KEYCODE_DPAD_UP: target = pos - COLUMNS; break;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                // En la penultima fila, bajar lleva al ultimo mosaico aunque la ultima fila este incompleta.
+                target = pos / COLUMNS < (count - 1) / COLUMNS ? Math.min(pos + COLUMNS, count - 1) : pos;
+                break;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_BACK:
+                if (event.getAction() == KeyEvent.ACTION_UP) finishMove(code != KeyEvent.KEYCODE_BACK);
+                return true;
+            default:
+                return false;
+        }
+        if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
+        if (target < 0 || target >= count || target == pos) return true;
+        int now = adapter.moveTo(target);
+        lastFocused = now;
+        grid.post(() -> focusTile(now));
+        return true;
+    }
+
     private void showInputs() {
         View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
         LinearLayout rows = panel.findViewById(R.id.rows);
@@ -1114,6 +1187,28 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             findViewById(R.id.btnSysSettings).setOnClickListener(v -> open(new Intent(Settings.ACTION_SETTINGS)));
             findViewById(R.id.btnSysWifi).setOnClickListener(v -> open(new Intent(Settings.ACTION_WIFI_SETTINGS)));
             findViewById(R.id.btnSysApps).setOnClickListener(v -> open(new Intent(Settings.ACTION_MANAGE_ALL_APPLICATIONS_SETTINGS)));
+            // Volver al orden de fabrica pide un segundo OK (3 s) para no perder el orden propio sin querer.
+            TextView btnReset = findViewById(R.id.btnResetOrder);
+            final boolean[] armed = {false};
+            Runnable unarm = () -> {
+                armed[0] = false;
+                btnReset.setText(R.string.reset_order);
+            };
+            btnReset.setOnClickListener(v -> {
+                handler.removeCallbacks(unarm);
+                if (!adapter.hasCustomOrder()) {
+                    unarm.run();
+                    Toast.makeText(this, R.string.reset_order_none, Toast.LENGTH_SHORT).show();
+                } else if (armed[0]) {
+                    unarm.run();
+                    adapter.resetOrder();
+                    Toast.makeText(this, R.string.reset_order_done, Toast.LENGTH_SHORT).show();
+                } else {
+                    armed[0] = true;
+                    btnReset.setText(R.string.reset_order_confirm);
+                    handler.postDelayed(unarm, 5000);
+                }
+            });
         }
 
         updateSettingsUI();

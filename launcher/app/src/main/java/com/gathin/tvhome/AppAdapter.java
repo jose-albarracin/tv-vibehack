@@ -47,6 +47,9 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         boolean onTileVerticalKey(int position, int keyCode);
 
         void onInputsTileClicked();
+
+        /** OK mantenido sobre un mosaico: menu con Mover / Informacion de la app. */
+        void onTileLongPressed(int position, View card);
     }
 
     static final class Entry {
@@ -90,6 +93,14 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     private final Set<String> hidden;
     private final List<Entry> items = new ArrayList<>();
     private static final java.util.Map<String, Bitmap> POSTER_CACHE = new java.util.HashMap<>();
+
+    // ---- orden propio (mover apps con el control) ---------------------------------------------------
+    // Se guarda la lista completa de componentes en tvhome_prefs/app_order. Sin orden guardado se usa
+    // el de fabrica (dock de config.xml + alfabetico). Las apps nuevas van al final.
+    static final String PREF_ORDER = "app_order";
+    /** Posicion del mosaico que se esta moviendo, o -1. */
+    private int movingPos = -1;
+    private List<Entry> orderBeforeMove;
 
     AppAdapter(Context ctx, TileListener listener, int dockSize) {
         this.ctx = ctx;
@@ -143,11 +154,119 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
 
         // Sin estante de Stremio: solo dock + todas las apps (version limpia para la TCL).
 
+        List<Entry> ordered = new ArrayList<>(row0);
+        ordered.addAll(otherApps);
+        List<String> saved = savedOrder();
+        if (!saved.isEmpty()) {
+            List<Entry> known = new ArrayList<>();
+            List<Entry> unknown = new ArrayList<>();
+            for (Entry e : ordered) (saved.contains(key(e)) ? known : unknown).add(e);
+            Collections.sort(known, (a, b) -> saved.indexOf(key(a)) - saved.indexOf(key(b)));
+            Collections.sort(unknown, (a, b) -> a.label.compareToIgnoreCase(b.label));
+            ordered = known;
+            ordered.addAll(unknown);
+        }
+
+        movingPos = -1;
+        orderBeforeMove = null;
         items.clear();
-        items.addAll(row0);
-        items.addAll(otherApps);
+        items.addAll(ordered);
         notifyDataSetChanged();
 
+    }
+
+    private static String key(Entry e) {
+        return e.component.flattenToString();
+    }
+
+    private List<String> savedOrder() {
+        String raw = ctx.getSharedPreferences("tvhome_prefs", Context.MODE_PRIVATE).getString(PREF_ORDER, "");
+        List<String> out = new ArrayList<>();
+        for (String s : raw.split("\n")) if (!s.isEmpty()) out.add(s);
+        return out;
+    }
+
+    private void saveOrder() {
+        StringBuilder sb = new StringBuilder();
+        for (Entry e : items) sb.append(key(e)).append('\n');
+        ctx.getSharedPreferences("tvhome_prefs", Context.MODE_PRIVATE).edit().putString(PREF_ORDER, sb.toString()).apply();
+    }
+
+    boolean hasCustomOrder() {
+        return !savedOrder().isEmpty();
+    }
+
+    /** Vuelve al orden de fabrica (dock de config.xml + alfabetico). */
+    void resetOrder() {
+        ctx.getSharedPreferences("tvhome_prefs", Context.MODE_PRIVATE).edit().remove(PREF_ORDER).apply();
+        reload();
+    }
+
+    boolean isMoving() {
+        return movingPos >= 0;
+    }
+
+    int movingPosition() {
+        return movingPos;
+    }
+
+    void startMove(int position) {
+        if (position < 0 || position >= items.size()) return;
+        orderBeforeMove = new ArrayList<>(items);
+        movingPos = position;
+        notifyItemChanged(position);
+    }
+
+    /** Cambia el mosaico que se mueve con el de la posicion destino. Devuelve la nueva posicion. */
+    int moveTo(int target) {
+        if (movingPos < 0 || target < 0 || target >= items.size() || target == movingPos) return movingPos;
+        int from = movingPos;
+        Collections.swap(items, from, target);
+        movingPos = target;
+        notifyItemChanged(from);
+        notifyItemChanged(target);
+        return target;
+    }
+
+    /** keep=true guarda el orden nuevo; false lo deshace. */
+    void endMove(boolean keep) {
+        if (movingPos < 0) return;
+        int pos = movingPos;
+        movingPos = -1;
+        if (keep) {
+            saveOrder();
+            notifyItemChanged(pos);
+        } else if (orderBeforeMove != null) {
+            items.clear();
+            items.addAll(orderBeforeMove);
+            notifyDataSetChanged();
+        }
+        orderBeforeMove = null;
+    }
+
+    int positionOf(ComponentName c) {
+        for (int i = 0; i < items.size(); i++) if (items.get(i).component.equals(c)) return i;
+        return -1;
+    }
+
+    ComponentName componentAt(int position) {
+        return position >= 0 && position < items.size() ? items.get(position).component : null;
+    }
+
+    boolean isInputsAt(int position) {
+        return position >= 0 && position < items.size() && "com.gathin.tvhome.inputs".equals(items.get(position).pkg);
+    }
+
+    void openAppInfo(int position) {
+        if (position < 0 || position >= items.size()) return;
+        Entry e = items.get(position);
+        if (e.isStremio || "com.gathin.tvhome.inputs".equals(e.pkg)) return;
+        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + e.pkg));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            ctx.startActivity(i);
+        } catch (ActivityNotFoundException ignored) {
+        }
     }
 
     private void fetchStremioPostersAsync(List<Entry> entries) {
@@ -190,7 +309,9 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     @Override
     public void onBindViewHolder(@NonNull Holder h, int position) {
         Entry e = items.get(position);
-        h.name.setText(e.label);
+        boolean moving = position == movingPos;
+        h.name.setText(moving ? "\u25C0 \u25B2 " + e.label + " \u25BC \u25B6" : e.label);
+        h.card.setForeground(moving ? movingFrame(h.card) : null);
         boolean focused = h.card.isFocused();
         float density = h.itemView.getResources().getDisplayMetrics().density;
         h.name.setVisibility(View.VISIBLE);
@@ -242,15 +363,20 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             }
         });
         h.card.setOnLongClickListener(v -> {
-            if (e.isStremio || "com.gathin.tvhome.inputs".equals(e.pkg)) return true;
-            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + e.pkg));
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            try {
-                ctx.startActivity(i);
-            } catch (ActivityNotFoundException ignored) {
-            }
+            int pos = h.getBindingAdapterPosition();
+            if (movingPos < 0 && listener != null && pos != RecyclerView.NO_POSITION) listener.onTileLongPressed(pos, v);
             return true;
         });
+    }
+
+    /** Marco blanco grueso del mosaico que se esta moviendo. */
+    private static Drawable movingFrame(View card) {
+        float d = card.getResources().getDisplayMetrics().density;
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setCornerRadius(16f * d);
+        g.setColor(0x22FFFFFF);
+        g.setStroke((int) (4 * d), 0xFFFFFFFF);
+        return g;
     }
 
     private void launch(Entry e) {

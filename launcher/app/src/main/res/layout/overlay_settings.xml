@@ -547,6 +547,23 @@
                             android:textColor="@drawable/setting_option_text"
                             android:textSize="13sp"
                             android:nextFocusUp="@+id/btnDim3" />
+
+                        <TextView
+                            android:id="@+id/btnResetOrder"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_weight="1"
+                            android:layout_marginStart="6dp"
+                            android:background="@drawable/setting_option_bg"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:fontFamily="@font/outfit"
+                            android:fontVariationSettings="'wght' 500"
+                            android:text="@string/reset_order"
+                            android:textColor="@drawable/setting_option_text"
+                            android:textSize="13sp"
+                            android:nextFocusUp="@+id/btnDim4" />
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
