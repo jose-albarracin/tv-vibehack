@@ -9,6 +9,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.LauncherApps;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -26,6 +27,7 @@ import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.UserHandle;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -112,6 +114,40 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private float density;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+
+    // ---- apps instaladas / quitadas sin reiniciar la TV -------------------------------------------
+    // Antes la lista solo se leia al arrancar (cuadricula vacia), asi que una app nueva no salia hasta
+    // reiniciar la TV. Android avisa a los launchers por LauncherApps.Callback: si el inicio esta en
+    // pantalla se recarga al momento; si no, se marca y se recarga al volver (onResume).
+    private LauncherApps launcherApps;
+    private boolean appsDirty;
+    private boolean resumed;
+    private final Runnable reloadApps = this::reloadAppsNow;
+    private final LauncherApps.Callback appsCallback = new LauncherApps.Callback() {
+        @Override public void onPackageRemoved(String pkg, UserHandle user) { onAppsChanged("quitada " + pkg); }
+        @Override public void onPackageAdded(String pkg, UserHandle user) { onAppsChanged("instalada " + pkg); }
+        @Override public void onPackageChanged(String pkg, UserHandle user) { onAppsChanged("cambiada " + pkg); }
+        @Override public void onPackagesAvailable(String[] pkgs, UserHandle user, boolean replacing) { onAppsChanged("disponibles " + java.util.Arrays.toString(pkgs)); }
+        @Override public void onPackagesUnavailable(String[] pkgs, UserHandle user, boolean replacing) { onAppsChanged("no disponibles " + java.util.Arrays.toString(pkgs)); }
+    };
+
+    private void onAppsChanged(String why) {
+        android.util.Log.i("TvHome", "aviso de apps: " + why + (resumed ? " (recarga ya)" : " (recarga al volver al inicio)"));
+        appsDirty = true;
+        if (!resumed) return;
+        // Una instalacion manda varios avisos seguidos (added + changed): se juntan en una sola recarga.
+        handler.removeCallbacks(reloadApps);
+        handler.postDelayed(reloadApps, 400);
+    }
+
+    private void reloadAppsNow() {
+        handler.removeCallbacks(reloadApps);
+        appsDirty = false;
+        boolean hadFocus = grid.hasFocus();
+        adapter.reload();
+        android.util.Log.i("TvHome", "apps recargadas: " + adapter.getItemCount() + " mosaicos");
+        if (hadFocus) grid.post(() -> focusTile(lastFocused));
+    }
     private final Runnable minuteTick = new Runnable() {
         @Override
         public void run() {
@@ -161,6 +197,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 AnimationUtils.loadAnimation(this, R.anim.tile_enter), 0.06f));
         adapter = new AppAdapter(this, this, COLUMNS);
         grid.setAdapter(adapter);
+        launcherApps = (LauncherApps) getSystemService(Context.LAUNCHER_APPS_SERVICE);
+        if (launcherApps != null) launcherApps.registerCallback(appsCallback, handler);
 
         // tvOS layout: 2-row dock sits at the bottom, giving maximum space for the wallpaper above.
         grid.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
@@ -273,9 +311,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         heroName.setAlpha(0f);
         ambient.setAlpha(0f);
 
+        resumed = true;
         if (adapter.getItemCount() == 0) {
+            appsDirty = false;
             adapter.reload();
             grid.scheduleLayoutAnimation();
+        } else if (appsDirty) {
+            reloadAppsNow();
         }
 
         updateGreeting();
@@ -299,7 +341,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
         handler.removeCallbacks(minuteTick);
+        handler.removeCallbacks(reloadApps);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (launcherApps != null) launcherApps.unregisterCallback(appsCallback);
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 
     @Override
